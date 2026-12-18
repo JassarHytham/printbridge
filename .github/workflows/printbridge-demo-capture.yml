@@ -1,0 +1,92 @@
+name: PrintBridge demo capture
+on:
+  push:
+    branches: [demo/windows-capture]
+    paths: ['.github/workflows/printbridge-demo-capture.yml']
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Capture actual PrintBridge routing UI and loopback job
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory capture,output | Out-Null
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net48</TargetFramework><UseWindowsForms>true</UseWindowsForms><LangVersion>latest</LangVersion></PropertyGroup>
+            <ItemGroup><ProjectReference Include="../src/PrintBridge.App/PrintBridge.App.csproj" /></ItemGroup>
+          </Project>
+          '@ | Set-Content -Encoding UTF8 capture/Capture.csproj
+          @'
+          using System;
+          using System.Collections.Generic;
+          using System.Drawing;
+          using System.Drawing.Imaging;
+          using System.IO;
+          using System.Linq;
+          using System.Text;
+          using System.Windows.Forms;
+          using PrintBridge.App;
+          using PrintBridge.Protocol;
+          using PrintBridge.Spooler;
+
+          class Demo {
+            const string Printer = "Demo Office Printer (simulated)";
+            class DemoSink : IPrinterService {
+              public int Count;
+              public IReadOnlyList<string> ListLocalPrinters() => new[] { Printer };
+              public void PrintPostScript(string printer, string path, int copies, double w, double h, bool fit) {
+                if (printer != Printer || copies != 1 || !File.ReadAllText(path).StartsWith("%!PS")) throw new InvalidDataException();
+                Count++;
+              }
+            }
+
+            [STAThread]
+            static void Main() {
+              Application.EnableVisualStyles();
+              var config = new AppConfig();
+              var sink = new DemoSink();
+              var route = new ServerEntry { PcId = "demo", PcName = "Demo Host", IpAddress = "127.0.0.1", JobPort = 49190, SharedPrinters = new List<string> { Printer } };
+              using (var server = new SharingService(sink, () => config, () => sink.ListLocalPrinters(), "demo", "Demo Host", jobPort: 49190)) {
+                server.Start();
+                using (var form = new JobRoutingForm(new[] { route }, config.AllFormats(), config)) {
+                  form.Shown += (s, e) => form.BeginInvoke((Action)(() => {
+                    using (var bmp = new Bitmap(form.Width, form.Height)) {
+                      form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                      bmp.Save("output/real-routing-ui.png", ImageFormat.Png);
+                    }
+                    ((Button)form.AcceptButton).PerformClick();
+                  }));
+                  if (form.ShowDialog() != DialogResult.OK || form.Result == null) throw new InvalidOperationException("Routing not accepted");
+                  var chosen = form.Result;
+                  var header = new JobHeader { JobId = "portfolio-demo", TargetPrinter = chosen.PrinterName, Copies = chosen.Copies, RequestingUser = "Demo User", RequestingPc = "Demo Client" };
+                  var result = new JobSender().Send(route.IpAddress, route.JobPort, header, Encoding.ASCII.GetBytes("%!PS\n/Helvetica findfont 24 scalefont setfont\n72 720 moveto (PrintBridge demo) show\nshowpage\n"), 5000);
+                  if (result.Status != JobStatus.Printed || sink.Count != 1) throw new InvalidOperationException("Demo printer sink did not receive one job");
+                  File.WriteAllText("output/verified-result.txt", "Actual PrintBridge WinForms dialog. Real TCP job transfer over Windows loopback. One job reached the simulated printer sink. No hardware printer used.");
+                  Console.WriteLine(File.ReadAllText("output/verified-result.txt"));
+                }
+              }
+            }
+          }
+          '@ | Set-Content -Encoding UTF8 capture/Program.cs
+          dotnet build capture/Capture.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./capture/bin/Release/net48/Capture.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          try {
+            Add-Type -AssemblyName System.Speech
+            $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+            $voice.SetOutputToWaveFile("$pwd/output/narration.wav")
+            $voice.Speak("This is the actual PrintBridge routing dialog, running on Windows. I select the demo office printer and click Print. PrintBridge sends the job over its real TCP connection. The receiving side confirms one job reached the simulated printer. This demo uses Windows loopback, not a physical USB printer.")
+            $voice.Dispose()
+          } catch { Write-Warning "Narration was unavailable on this runner." }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: printbridge-windows-capture
+          path: output/
+          if-no-files-found: error
+          retention-days: 3
