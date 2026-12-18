@@ -13,9 +13,9 @@ A typical setup: a printer is plugged into the office PC, but you want to print 
 You'll need two Windows PCs on the same trusted local network, a printer that already works on the host PC, and administrator rights to install PrintBridge.
 
 1. Download `PrintBridge-Setup.exe` from [Releases](https://github.com/JassarHytham/printbridge/releases) and run it on both PCs.
-2. On the **host PC**, open PrintBridge from the tray, select **Share**, and check the printer you want to share.
+2. On the **host PC**, open PrintBridge from the tray, select **My Printers**, and check the printer you want to share.
 3. On the **client PC**, open a document, choose **Shared Printer (PrintBridge)** in the normal Windows print dialog, and print.
-4. In **Job Routing**, choose the discovered printer, paper size, and number of copies. Save the destination as your default if you want subsequent jobs to skip the picker.
+4. In the **PrintBridge — where should this go?** dialog, choose the discovered printer, paper size, and number of copies. Save the destination as your default if you want subsequent jobs to skip the picker.
 
 Use it on a trusted network. Don't expose the print or discovery ports to the internet.
 
@@ -53,5 +53,5 @@ To package the installer, see [Ghostscript setup](third_party/ghostscript/SOURCE
 ## Troubleshooting
 
 - **No virtual printer:** Check the installation log at `C:\ProgramData\PrintBridge\install-printer.log`.
-- **Host printer not listed:** Confirm both PCs are on the same trusted network, the printer is checked under **Share**, and firewall rules allow discovery and job delivery.
+- **Host printer not listed:** Confirm both PCs are on the same trusted network, the printer is checked under **My Printers**, and firewall rules allow discovery and job delivery.
 - **Job not printing:** Check the host tray app for the latest job status and confirm that the printer works locally.
