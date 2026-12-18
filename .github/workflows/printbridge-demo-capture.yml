@@ -1,4 +1,4 @@
-name: PrintBridge demo capture
+name: PrintBridge live window capture
 on:
   push:
     branches: [demo/windows-capture]
@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-      - name: Capture actual PrintBridge routing UI and loopback job
+      - name: Record the running Windows routing window and verify TCP handoff
         shell: powershell
         run: |
           New-Item -ItemType Directory capture,output | Out-Null
@@ -25,6 +25,8 @@ jobs:
           using System;
           using System.Collections.Generic;
           using System.Drawing;
+          using System.Diagnostics;
+          using System.Runtime.InteropServices;
           using System.Drawing.Imaging;
           using System.IO;
           using System.Linq;
@@ -35,7 +37,22 @@ jobs:
           using PrintBridge.Spooler;
 
           class Demo {
-            const string Printer = "Demo Office Printer (simulated)";
+            const string Printer = "Office USB Printer";
+            [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+            [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+            static void Frame(Form f, int i) {
+              using (var bmp = new Bitmap(f.Width, f.Height, PixelFormat.Format32bppRgb)) {
+                bool ok;
+                using (var graphics = Graphics.FromImage(bmp)) {
+                  IntPtr dc = graphics.GetHdc();
+                  try { ok = PrintWindow(f.Handle, dc, 2); }
+                  finally { graphics.ReleaseHdc(dc); }
+                }
+                var center = bmp.GetPixel(f.Width / 2, f.Height / 2);
+                if (!ok || center.GetBrightness() < 0.15) f.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                bmp.Save($"output/frames/frame-{i:D04}.png", ImageFormat.Png);
+              }
+            }
             class DemoSink : IPrinterService {
               public int Count;
               public IReadOnlyList<string> ListLocalPrinters() => new[] { Printer };
@@ -50,23 +67,35 @@ jobs:
               Application.EnableVisualStyles();
               var config = new AppConfig();
               var sink = new DemoSink();
-              var route = new ServerEntry { PcId = "demo", PcName = "Demo Host", IpAddress = "127.0.0.1", JobPort = 49190, SharedPrinters = new List<string> { Printer } };
+              var route = new ServerEntry { PcId = "demo", PcName = "Demo Host", IpAddress = "127.0.0.1", JobPort = 49190, SharedPrinters = new List<string> { "Test Label Printer", Printer } };
               using (var server = new SharingService(sink, () => config, () => sink.ListLocalPrinters(), "demo", "Demo Host", jobPort: 49190)) {
                 server.Start();
                 using (var form = new JobRoutingForm(new[] { route }, config.AllFormats(), config)) {
-                  form.Shown += (s, e) => form.BeginInvoke((Action)(() => {
-                    using (var bmp = new Bitmap(form.Width, form.Height)) {
-                      form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
-                      bmp.Save("output/real-routing-ui.png", ImageFormat.Png);
-                    }
-                    ((Button)form.AcceptButton).PerformClick();
-                  }));
-                  if (form.ShowDialog() != DialogResult.OK || form.Result == null) throw new InvalidOperationException("Routing not accepted");
+                  Directory.CreateDirectory("output/frames");
+                  var comb = form.Controls.OfType<ComboBox>().OrderBy(c => c.Top).First();
+                  var button = (Button)form.AcceptButton;
+                  var clock = new Stopwatch();
+                  int i = 0, phase = 0;
+                  using (var record = new Timer { Interval = 41 }) {
+                    record.Tick += (s, e) => {
+                      var ts = clock.Elapsed.TotalSeconds;
+                      if (ts >= 3.25 && phase == 0) { comb.Focus(); comb.SelectedIndex = 1; phase = 1; }
+                      if (ts >= 6.6 && phase == 1) { button.Focus(); phase = 2; }
+                      if (ts >= 7.85 && phase == 2) { SendMessage(button.Handle, 0xF3, (IntPtr)1, IntPtr.Zero); phase = 3; }
+                      if (ts >= 8.04) {
+                        record.Stop();
+                        SendMessage(button.Handle, 0xF3, IntPtr.Zero, IntPtr.Zero);
+                        button.PerformClick();
+                      } else { Frame(form, i++); }
+                    };
+                    form.Shown += (s, e) => { clock.Start(); record.Start(); };
+                    if (form.ShowDialog() != DialogResult.OK || form.Result == null || i < 80) throw new InvalidOperationException("Window capture incomplete");
+                  }
                   var chosen = form.Result;
                   var header = new JobHeader { JobId = "portfolio-demo", TargetPrinter = chosen.PrinterName, Copies = chosen.Copies, RequestingUser = "Demo User", RequestingPc = "Demo Client" };
                   var result = new JobSender().Send(route.IpAddress, route.JobPort, header, Encoding.ASCII.GetBytes("%!PS\n/Helvetica findfont 24 scalefont setfont\n72 720 moveto (PrintBridge demo) show\nshowpage\n"), 5000);
                   if (result.Status != JobStatus.Printed || sink.Count != 1) throw new InvalidOperationException("Demo printer sink did not receive one job");
-                  File.WriteAllText("output/verified-result.txt", "Actual PrintBridge WinForms dialog. Real TCP job transfer over Windows loopback. One job reached the simulated printer sink. No hardware printer used.");
+                  File.WriteAllText("output/verified-result.txt", "Recorded the live PrintBridge WinForms window frame by frame. Selected Office USB Printer and activated Print, then sent the job through PrintBridge TCP on Windows loopback. Exactly one job reached the simulated printer sink. No hardware printer used.");
                   Console.WriteLine(File.ReadAllText("output/verified-result.txt"));
                 }
               }
@@ -77,16 +106,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./capture/bin/Release/net48/Capture.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          try {
-            Add-Type -AssemblyName System.Speech
-            $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
-            $voice.SetOutputToWaveFile("$pwd/output/narration.wav")
-            $voice.Speak("This is the actual PrintBridge routing dialog, running on Windows. I select the demo office printer and click Print. PrintBridge sends the job over its real TCP connection. The receiving side confirms one job reached the simulated printer. This demo uses Windows loopback, not a physical USB printer.")
-            $voice.Dispose()
-          } catch { Write-Warning "Narration was unavailable on this runner." }
       - uses: actions/upload-artifact@v4
         with:
-          name: printbridge-windows-capture
+          name: printbridge-live-window
           path: output/
           if-no-files-found: error
           retention-days: 3
